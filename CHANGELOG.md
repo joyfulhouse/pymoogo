@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-14
+
+### Fixed
+- `pymoogo.__version__` now agrees with installed package metadata. The 0.1.3
+  distributions incorrectly reported `1.2.0` at runtime. API behavior is unchanged.
+
+To upgrade, install `pymoogo==0.1.4`. To roll back, reinstall `pymoogo==0.1.3`
+and use `importlib.metadata.version("pymoogo")` for that version's identity.
+
 ## [0.1.3] - 2025-11-25
 
 ### Changed
@@ -117,7 +126,8 @@ See [MIGRATION_GUIDE.md](docs/MIGRATION_GUIDE.md) for detailed migration instruc
 - Async/await support with aiohttp
 - Session injection for Home Assistant compatibility
 
-[Unreleased]: https://github.com/joyfulhouse/pymoogo/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pymoogo/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/joyfulhouse/pymoogo/releases/tag/v0.1.4
 [0.1.3]: https://github.com/joyfulhouse/pymoogo/releases/tag/v0.1.3
 [1.2.0]: https://github.com/joyfulhouse/pymoogo/releases/tag/v1.2.0
 [1.1.0]: https://github.com/joyfulhouse/pymoogo/releases/tag/v1.1.0
