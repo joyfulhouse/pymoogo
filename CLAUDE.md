@@ -53,7 +53,7 @@ uv run python examples/test_client.py
 **Testing:**
 ```bash
 uv run pytest -v              # All tests
-uv run pytest -m unit         # Unit tests only
+uv run pytest -m unit         # All offline tests (what CI runs)
 uv run pytest -m integration  # Integration tests (requires .env)
 ```
 

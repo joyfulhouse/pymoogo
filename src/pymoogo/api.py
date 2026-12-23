@@ -44,6 +44,7 @@ class MoogoAPI:
     # Authentication rate limiting
     MAX_REAUTH_ATTEMPTS: Final[int] = 3
     REAUTH_COOLDOWN_SECONDS: Final[int] = 300  # 5 minutes
+    RATE_LIMIT_LOCKOUT_SECONDS: Final[int] = 86400  # 24 hours
     TOKEN_REFRESH_THRESHOLD_SECONDS: Final[int] = 3600  # 1 hour before expiry
 
     # API Endpoints
@@ -106,6 +107,7 @@ class MoogoAPI:
         self._reauth_attempts: int = 0
         self._last_reauth_attempt: datetime | None = None
         self._reauth_locked_until: datetime | None = None
+        self._reauth_rate_limited: bool = False
 
     @property
     def session(self) -> ClientSession:
@@ -195,17 +197,23 @@ class MoogoAPI:
             Parsed JSON response
 
         Raises:
-            MoogoAPIError: For HTTP errors
+            MoogoAPIError: For HTTP errors, connection failures and timeouts
             MoogoAuthError: For authentication errors
             MoogoRateLimitError: For rate limit errors
             MoogoDeviceError: For device-specific errors
         """
         # Proactive token refresh: refresh token before it expires to avoid 401
         # This saves an API call by preventing the 401 + reauthenticate + retry cycle
-        if authenticated and self.token_expiring_soon and self._email and self._password:
+        if (
+            authenticated
+            and self.token_expiring_soon
+            and self._email
+            and self._password
+            and not self.is_reauth_locked
+        ):
             _LOGGER.info("Token expiring soon, proactively refreshing...")
             try:
-                await self.authenticate(self._email, self._password)
+                await self._reauthenticate()
             except Exception as e:
                 _LOGGER.warning(f"Proactive token refresh failed: {e}")
                 # Continue with current token - it might still work
@@ -225,11 +233,8 @@ class MoogoAPI:
                 # Handle HTTP errors
                 if response.status != 200:
                     if response.status == 401 and authenticated and retry_auth:
-                        if await self._reauthenticate():
-                            return await self.request(
-                                method, endpoint, authenticated, False, **kwargs
-                            )
-                        raise MoogoAuthError("Reauthentication failed")
+                        await self._recover_from_unauthorized()
+                        return await self.request(method, endpoint, authenticated, False, **kwargs)
                     raise MoogoAPIError(f"HTTP {response.status}: {response.reason}")
 
                 data: dict[str, Any] = await response.json()
@@ -249,16 +254,38 @@ class MoogoAPI:
                 if code == self.DEVICE_OFFLINE_CODE:
                     raise MoogoDeviceError(f"Device offline: {message}")
                 if code == self.UNAUTHORIZED_CODE and authenticated and retry_auth:
-                    if await self._reauthenticate():
-                        return await self.request(method, endpoint, authenticated, False, **kwargs)
-                    raise MoogoAuthError("Reauthentication failed")
+                    await self._recover_from_unauthorized()
+                    return await self.request(method, endpoint, authenticated, False, **kwargs)
                 if code == self.UNAUTHORIZED_CODE:
                     raise MoogoAuthError(f"Unauthorized: {message}")
 
                 raise MoogoAPIError(f"API error {code}: {message}")
 
+        except TimeoutError as e:
+            # aiohttp raises a plain TimeoutError when the total timeout expires
+            raise MoogoAPIError(f"Request timed out: {method} {endpoint}") from e
         except aiohttp.ClientError as e:
             raise MoogoAPIError(f"Request failed: {e}") from e
+
+    async def _recover_from_unauthorized(self) -> None:
+        """
+        Log in again after the API rejected the current token.
+
+        A temporary failure keeps the old token, so a later request can try
+        again. Rejected credentials drop it, and is_authenticated turns False.
+
+        Raises:
+            MoogoAuthError: If credentials are missing or were rejected
+            MoogoRateLimitError: If the API is rate limiting logins
+            MoogoAPIError: If the login failed for a temporary reason
+        """
+        try:
+            if await self._reauthenticate():
+                return
+        except MoogoAuthError as e:
+            self._token = None
+            raise MoogoAuthError(f"Reauthentication failed: {e}") from e
+        raise MoogoAuthError("Reauthentication failed: no stored credentials")
 
     async def _reauthenticate(self) -> bool:
         """
@@ -267,10 +294,15 @@ class MoogoAPI:
         Implements rate limiting to prevent excessive login attempts:
         - Maximum 3 attempts within a 5-minute window
         - After max attempts, locks reauthentication for 5 minutes
-        - Prevents API rate limiting and 24-hour lockouts
+        - After a rate limit response, sends no automatic login for 24 hours
 
         Returns:
-            True if reauthentication succeeded, False otherwise
+            True if reauthentication succeeded, False without stored credentials
+
+        Raises:
+            MoogoAuthError: If the credentials were rejected
+            MoogoRateLimitError: If the API is rate limiting logins
+            MoogoAPIError: If the login failed for a temporary reason or is locked
         """
         if not self._email or not self._password:
             _LOGGER.debug("Cannot reauthenticate: no stored credentials")
@@ -279,11 +311,10 @@ class MoogoAPI:
         # Check if reauthentication is locked
         if self.is_reauth_locked:
             remaining = (self._reauth_locked_until - datetime.now()).total_seconds()  # type: ignore[operator]
-            _LOGGER.warning(
-                f"Reauthentication locked for {remaining:.0f}s due to rate limiting. "
-                "Try again later."
-            )
-            return False
+            message = f"Reauthentication locked for {remaining:.0f}s"
+            if self._reauth_rate_limited:
+                raise MoogoRateLimitError(f"{message}: the API is rate limiting logins")
+            raise MoogoAPIError(f"{message} after repeated failures")
 
         # Check cooldown window and reset counter if needed
         now = datetime.now()
@@ -300,29 +331,31 @@ class MoogoAPI:
                 f"Reauthentication rate limited: {self._reauth_attempts} failed attempts. "
                 f"Locked for {self.REAUTH_COOLDOWN_SECONDS}s to prevent API lockout."
             )
-            return False
+            raise MoogoAPIError(
+                f"Reauthentication locked for {self.REAUTH_COOLDOWN_SECONDS}s "
+                "after repeated failures"
+            )
 
         _LOGGER.warning(
-            f"Token expired, attempting reauthentication "
+            f"Attempting reauthentication "
             f"(attempt {self._reauth_attempts + 1}/{self.MAX_REAUTH_ATTEMPTS})..."
         )
-        self._token = None
         self._reauth_attempts += 1
         self._last_reauth_attempt = now
 
         try:
             await self.authenticate(self._email, self._password)
-            # Reset counter on success
-            self._reauth_attempts = 0
-            self._reauth_locked_until = None
-            _LOGGER.info("Reauthentication successful")
-            return True
-        except MoogoAuthError as e:
-            _LOGGER.error(f"Reauthentication failed (auth error): {e}")
-            return False
-        except Exception as e:
-            _LOGGER.error(f"Reauthentication failed: {e}")
-            return False
+        except MoogoRateLimitError as e:
+            self._reauth_rate_limited = True
+            self._reauth_locked_until = now + timedelta(seconds=self.RATE_LIMIT_LOCKOUT_SECONDS)
+            _LOGGER.error(f"Reauthentication rate limited, no automatic login for 24 hours: {e}")
+            raise
+        except MoogoAPIError as e:
+            _LOGGER.warning(f"Reauthentication failed: {e}")
+            raise
+
+        _LOGGER.info("Reauthentication successful")
+        return True
 
     async def authenticate(
         self, email: str | None = None, password: str | None = None
@@ -361,6 +394,11 @@ class MoogoAPI:
         # Calculate token expiration
         ttl = user_data.get("ttl", 31536000)
         self._token_expires = datetime.now() + timedelta(seconds=ttl)
+
+        # A successful login ends any reauthentication lock
+        self._reauth_attempts = 0
+        self._reauth_locked_until = None
+        self._reauth_rate_limited = False
 
         _LOGGER.info(f"Authenticated user: {user_data.get('email')}")
 

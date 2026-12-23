@@ -103,7 +103,24 @@ class TestMoogoDeviceStatusManagement:
         assert device.humidity == 60
         assert device.status_age is not None
         assert device.status_age < 1.0
-        mock_client.get_device_status.assert_called_once_with("test-device-123")
+        mock_client.get_device_status.assert_called_once_with(
+            "test-device-123", force_refresh=False
+        )
+
+    @pytest.mark.asyncio
+    async def test_refresh_force_bypasses_client_cache(self, mock_client):
+        """Test refresh(force=True) reaches the API while the client cache is fresh."""
+        client = MoogoClient(email="test@example.com", password="testpass")
+        client._api._token = "token"
+        client._api.request = AsyncMock(
+            side_effect=[{"code": 0, "data": {"runStatus": run_status}} for run_status in (0, 1)]
+        )
+        device = MoogoDevice(client=client, device_id="test-device-123")
+
+        await device.refresh()
+        assert (await device.refresh()).is_running is False
+        assert (await device.refresh(force=True)).is_running is True
+        assert client._api.request.await_count == 2
 
     @pytest.mark.asyncio
     async def test_refresh_updates_name(self, device, mock_client):
@@ -154,8 +171,9 @@ class TestMoogoDeviceStatusManagement:
         # Ensure status with short max_age should trigger refresh
         await device.ensure_status(max_age=0.05)
 
-        # Should have called get_device_status again
+        # Should have called get_device_status again, past the client's own cache
         assert mock_client.get_device_status.call_count > first_call_count
+        mock_client.get_device_status.assert_called_with("test-device-123", force_refresh=True)
 
     @pytest.mark.asyncio
     async def test_ensure_status_uses_cache_if_fresh(self, device, mock_client, device_status):

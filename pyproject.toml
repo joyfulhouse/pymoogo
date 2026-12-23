@@ -9,6 +9,8 @@ include = [
     "/tests/pytest.ini",
     "/tests/requirements-test.txt",
     "/examples/*.py",
+    "/docs/DEVELOPMENT.md",
+    "/docs/SESSION_INJECTION.md",
     "/CHANGELOG.md",
     "/INSTALL.md",
     "/LICENSE",
