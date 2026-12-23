@@ -235,9 +235,17 @@ class MoogoAPI:
                     if response.status == 401 and authenticated and retry_auth:
                         await self._recover_from_unauthorized()
                         return await self.request(method, endpoint, authenticated, False, **kwargs)
-                    raise MoogoAPIError(f"HTTP {response.status}: {response.reason}")
+                    http_error = f"HTTP {response.status}: {response.reason}"
+                    if response.status == 401:
+                        raise MoogoAuthError(http_error)
+                    if response.status == 429:
+                        raise MoogoRateLimitError(http_error)
+                    raise MoogoAPIError(http_error)
 
-                data: dict[str, Any] = await response.json()
+                try:
+                    data: dict[str, Any] = await response.json()
+                except ValueError as e:
+                    raise MoogoAPIError(f"Invalid JSON in response: {e}") from e
 
                 # Handle API error codes
                 code = data.get("code")
@@ -371,7 +379,9 @@ class MoogoAPI:
             Authentication session data
 
         Raises:
-            MoogoAuthError: If authentication fails
+            MoogoAuthError: If credentials are missing or were rejected
+            MoogoRateLimitError: If the API is rate limiting logins
+            MoogoAPIError: If the login failed for another reason
         """
         auth_email = email or self._email
         auth_password = password or self._password
@@ -387,8 +397,10 @@ class MoogoAPI:
 
         response = await self.request("POST", "v1/user/login", authenticated=False, json=payload)
 
-        user_data = response.get("data", {})
-        self._token = user_data.get("token")
+        user_data = response.get("data")
+        if not isinstance(user_data, dict) or not user_data.get("token"):
+            raise MoogoAPIError("Login response did not contain a token")
+        self._token = user_data["token"]
         self._user_id = user_data.get("userId")
 
         # Calculate token expiration

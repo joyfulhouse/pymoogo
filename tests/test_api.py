@@ -439,27 +439,61 @@ class TestMoogoAPIReauthentication:
         assert self._login_count(request) == 2
 
     @pytest.mark.asyncio
-    async def test_rejected_login_clears_authentication(self, api):
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            create_mock_response(json_data={"code": 10104, "message": "bad password"}),
+            create_mock_response(status=401),
+        ],
+        ids=["code-10104", "http-401"],
+    )
+    async def test_rejected_login_clears_authentication(self, api, refusal):
         """Rejected credentials raise MoogoAuthError and drop the token."""
         api._token = "old-token"
         self._script(
             api,
             create_mock_response(status=401),
-            create_mock_response(json_data={"code": 10104, "message": "bad password"}),
+            refusal,
         )
 
-        with pytest.raises(MoogoAuthError, match="bad password"):
+        with pytest.raises(MoogoAuthError, match="Reauthentication failed: "):
             await api.request("GET", "v1/devices")
         assert api.is_authenticated is False
 
     @pytest.mark.asyncio
-    async def test_rate_limited_login_is_not_repeated(self, api):
+    @pytest.mark.parametrize(
+        "malformed",
+        [{"code": 0, "data": None}, {"code": 0, "data": {}}, ValueError("not JSON")],
+        ids=["null-data", "no-token", "invalid-json"],
+    )
+    async def test_malformed_login_response_keeps_token(self, api, malformed):
+        """A login response that can't be used is a temporary MoogoAPIError."""
+        api._token = "old-token"
+        login = create_mock_response()
+        login.json = AsyncMock(side_effect=[malformed])
+        self._script(api, create_mock_response(status=401), login)
+
+        with pytest.raises(MoogoAPIError) as error:
+            await api.request("GET", "v1/devices")
+        assert not isinstance(error.value, MoogoAuthError)
+        assert api._token == "old-token"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            create_mock_response(json_data={"code": 10000, "message": "limit"}),
+            create_mock_response(status=429),
+        ],
+        ids=["code-10000", "http-429"],
+    )
+    async def test_rate_limited_login_is_not_repeated(self, api, refusal):
         """After a rate limit response there is no automatic login until the lockout ends."""
         api._token = "old-token"
         request = self._script(
             api,
             create_mock_response(status=401),
-            create_mock_response(json_data={"code": 10000, "message": "limit"}),
+            refusal,
             create_mock_response(status=401),
         )
 

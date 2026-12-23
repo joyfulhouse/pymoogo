@@ -16,11 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejects the login. They raise `MoogoRateLimitError` or `MoogoAuthError` after one
   attempt. Before, both were turned into `MoogoDeviceError` and sent up to 5 times.
 - A temporary failure during automatic reauthentication (timeout, connection or server
-  error) no longer logs the client out. The token is kept and a later request tries again.
+  error) no longer logs the client out. The token is kept, and a later request tries
+  again until the token's own expiry time. After that, call `authenticate()`.
 - After a rate-limited automatic login, the client sends no further automatic logins for
   24 hours. Logins to refresh a token before it expires now count towards the limit of
   3 attempts in 5 minutes. Calling `authenticate()` yourself is never blocked.
-- Request timeouts raise `MoogoAPIError` instead of a plain `TimeoutError`.
+- Request timeouts and invalid JSON raise `MoogoAPIError` instead of plain Python errors.
+- HTTP status 401 raises `MoogoAuthError` and 429 raises `MoogoRateLimitError`, like the
+  matching API error codes. Before, a login refused this way raised `MoogoAPIError`.
+- A login response without a token raises `MoogoAPIError` instead of appearing to succeed.
 - `device.refresh(force=True)` now skips the 30-second status cache, and
   `device.ensure_status(max_age=...)` skips it when the status is older than `max_age`.
 

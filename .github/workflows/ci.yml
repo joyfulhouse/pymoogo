@@ -242,7 +242,7 @@ jobs:
             --capture=no \
             --tb=short 2>&1 | tee integration_test_output.txt
 
-          TEST_EXIT_CODE=$?
+          TEST_EXIT_CODE=${PIPESTATUS[0]}  # pytest's exit code, not tee's
 
           # Check for rate limit errors in output
           if grep -q "Rate limited" integration_test_output.txt || grep -q "10000" integration_test_output.txt; then
