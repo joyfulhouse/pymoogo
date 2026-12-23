@@ -1,16 +1,13 @@
 version: 2
 updates:
-  # Python dependencies via pip (reads pyproject.toml)
-  # Works seamlessly with uv sync workflow in CI
-  - package-ecosystem: "pip"
+  # Python dependencies (pyproject.toml, uv.lock and requirements files)
+  - package-ecosystem: "uv"
     directory: "/"
     schedule:
       interval: "weekly"
       day: "monday"
       time: "09:00"
     open-pull-requests-limit: 10
-    reviewers:
-      - "btli"
     labels:
       - "dependencies"
       - "python"
@@ -20,6 +17,10 @@ updates:
       include: "scope"
     # Group updates to reduce PR noise
     groups:
+      security-updates:
+        applies-to: "security-updates"
+        patterns:
+          - "*"
       development-dependencies:
         dependency-type: "development"
         patterns:
@@ -45,8 +46,6 @@ updates:
       day: "monday"
       time: "09:00"
     open-pull-requests-limit: 5
-    reviewers:
-      - "btli"
     labels:
       - "dependencies"
       - "github-actions"
