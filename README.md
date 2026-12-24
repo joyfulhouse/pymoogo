@@ -213,7 +213,7 @@ Properties: `is_enabled`, `time_str`.
 | `MoogoAuthError` | Authentication failed or credentials rejected |
 | `MoogoDeviceError` | Device is offline or state-change confirmation timed out |
 | `MoogoRateLimitError` | Rate limited (error code 10000); do not retry for 24 hours |
-| `MoogoAPIError` | Any other API-level error |
+| `MoogoAPIError` | Any other API-level error, including timeouts and connection failures |
 
 ### Error codes
 

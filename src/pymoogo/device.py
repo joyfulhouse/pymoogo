@@ -172,7 +172,7 @@ class MoogoDevice:
         Refresh device status from API.
 
         Args:
-            force: Force refresh even if recently updated
+            force: Bypass the client's 30-second status cache
 
         Returns:
             Updated DeviceStatus object
@@ -181,7 +181,7 @@ class MoogoDevice:
             MoogoAuthError: If not authenticated
             MoogoDeviceError: If device is offline or unreachable
         """
-        self._status = await self._client.get_device_status(self._device_id)
+        self._status = await self._client.get_device_status(self._device_id, force_refresh=force)
         self._status_updated = datetime.now()
 
         # Update name if it changed
@@ -206,8 +206,10 @@ class MoogoDevice:
             DeviceStatus object (refreshed if needed)
         """
         age = self.status_age
-        if self._status is None or age is None or age > max_age:
+        if self._status is None or age is None:
             return await self.refresh()
+        if age > max_age:
+            return await self.refresh(force=True)
         return self._status
 
     # === Device Control ===

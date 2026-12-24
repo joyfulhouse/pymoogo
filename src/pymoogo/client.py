@@ -393,7 +393,8 @@ class MoogoClient:
             True if spray started and confirmed running
 
         Raises:
-            MoogoAuthError: If not authenticated
+            MoogoAuthError: If not authenticated or the login is rejected
+            MoogoRateLimitError: If the API is rate limiting (not retried)
             MoogoDeviceError: If device is offline or doesn't confirm running
         """
         if not self.is_authenticated:
@@ -414,9 +415,9 @@ class MoogoClient:
             self._record_device_success(device_id)
             self.invalidate_device_status_cache(device_id)
             _LOGGER.info(f"Start command sent for device {device_id}")
-        except MoogoDeviceError as e:
-            self._record_device_failure(device_id)
-            raise MoogoDeviceError(f"Failed to start spray: {e}") from e
+        except (MoogoAuthError, MoogoRateLimitError):
+            # Account-level errors: not a device fault, and never safe to retry
+            raise
         except Exception as e:
             self._record_device_failure(device_id)
             raise MoogoDeviceError(f"Failed to start spray: {e}") from e
@@ -465,7 +466,8 @@ class MoogoClient:
             True if spray stopped and confirmed
 
         Raises:
-            MoogoAuthError: If not authenticated
+            MoogoAuthError: If not authenticated or the login is rejected
+            MoogoRateLimitError: If the API is rate limiting (not retried)
             MoogoDeviceError: If device is offline or doesn't confirm stopped
         """
         if not self.is_authenticated:
@@ -484,9 +486,9 @@ class MoogoClient:
             self._record_device_success(device_id)
             self.invalidate_device_status_cache(device_id)
             _LOGGER.info(f"Stop command sent for device {device_id}")
-        except MoogoDeviceError as e:
-            self._record_device_failure(device_id)
-            raise MoogoDeviceError(f"Failed to stop spray: {e}") from e
+        except (MoogoAuthError, MoogoRateLimitError):
+            # Account-level errors: not a device fault, and never safe to retry
+            raise
         except Exception as e:
             self._record_device_failure(device_id)
             raise MoogoDeviceError(f"Failed to stop spray: {e}") from e

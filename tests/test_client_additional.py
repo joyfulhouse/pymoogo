@@ -1,10 +1,10 @@
 """Additional tests for MoogoClient to improve coverage."""
 
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
 
-from pymoogo import MoogoAuthError, MoogoClient, MoogoDeviceError
+from pymoogo import MoogoAuthError, MoogoClient, MoogoDeviceError, MoogoRateLimitError
 from pymoogo.api import MoogoAPI
 
 
@@ -167,6 +167,25 @@ class TestFirmwareUpdateOperations:
             await client.trigger_firmware_update("device_123")
 
 
+START_RESPONSE = {"code": 0, "message": "success"}
+RUNNING_RESPONSE = {
+    "code": 0,
+    "data": {"deviceId": "device_123", "onlineStatus": 1, "runStatus": 1},
+}
+STOPPED_RESPONSE = {
+    "code": 0,
+    "data": {"deviceId": "device_123", "onlineStatus": 1, "runStatus": 0},
+}
+
+
+@pytest.fixture
+def no_retry_delay():
+    """Skip the real backoff delays between retries."""
+    with patch("pymoogo.client.asyncio.sleep", AsyncMock()) as mock_sleep:
+        yield mock_sleep
+
+
+@pytest.mark.usefixtures("no_retry_delay")
 class TestCircuitBreakerIntegration:
     """Test circuit breaker pattern integration."""
 
@@ -206,57 +225,54 @@ class TestCircuitBreakerIntegration:
 
     @pytest.mark.asyncio
     async def test_start_spray_no_preflight_check(self, client_with_mocked_api):
-        """Test start_spray does NOT make pre-flight status check (API optimization).
+        """The start command is sent first; status is only polled afterwards."""
+        client_with_mocked_api._api.request = AsyncMock(
+            side_effect=[START_RESPONSE, RUNNING_RESPONSE]
+        )
 
-        Pre-flight status checks were removed to minimize API calls.
-        The API will return appropriate error codes if device is offline.
-        """
-        mock_response = {"code": 0, "message": "success"}
+        assert await client_with_mocked_api.start_spray("device_123") is True
 
-        with (
-            patch.object(client_with_mocked_api, "_is_circuit_open", return_value=False),
-            patch.object(client_with_mocked_api, "get_device_status") as mock_status,
-        ):
-            client_with_mocked_api._api.request = AsyncMock(return_value=mock_response)
-
-            success = await client_with_mocked_api.start_spray("device_123")
-
-            assert success is True
-            # Pre-flight check should NOT be called (API optimization)
-            mock_status.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_start_spray_directly_calls_api(self, client_with_mocked_api):
-        """Test start_spray calls API directly without pre-flight check.
-
-        This verifies the optimization that removes the extra status check,
-        reducing API calls from 2 to 1 per spray operation.
-        """
-        mock_response = {"code": 0, "message": "success"}
-
-        with patch.object(client_with_mocked_api, "_is_circuit_open", return_value=False):
-            client_with_mocked_api._api.request = AsyncMock(return_value=mock_response)
-
-            success = await client_with_mocked_api.start_spray("device_123")
-
-            assert success is True
-            # Verify only one API call was made (no pre-flight check)
-            client_with_mocked_api._api.request.assert_called_once()
+        assert client_with_mocked_api._api.request.await_args_list == [
+            call("POST", "v1/devices/device_123/start", json={}),
+            call("GET", "v1/devices/device_123"),
+        ]
 
     @pytest.mark.asyncio
     async def test_start_spray_records_success(self, client_with_mocked_api):
         """Test start_spray records device success."""
-        mock_response = {"code": 0, "message": "success"}
+        client_with_mocked_api._api.request = AsyncMock(
+            side_effect=[START_RESPONSE, RUNNING_RESPONSE]
+        )
 
-        with (
-            patch.object(client_with_mocked_api, "_is_circuit_open", return_value=False),
-            patch.object(client_with_mocked_api, "_record_device_success") as mock_record,
-        ):
-            client_with_mocked_api._api.request = AsyncMock(return_value=mock_response)
-
+        with patch.object(client_with_mocked_api, "_record_device_success") as mock_record:
             await client_with_mocked_api.start_spray("device_123")
 
-            mock_record.assert_called_once_with("device_123")
+        mock_record.assert_called_once_with("device_123")
+
+    @pytest.mark.asyncio
+    async def test_stop_spray_waits_for_stopped(self, client_with_mocked_api):
+        """Test stop_spray polls until the device reports stopped."""
+        client_with_mocked_api._api.request = AsyncMock(
+            side_effect=[START_RESPONSE, RUNNING_RESPONSE, STOPPED_RESPONSE]
+        )
+
+        assert await client_with_mocked_api.stop_spray("device_123") is True
+        assert client_with_mocked_api._api.request.await_count == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("command", ["start_spray", "stop_spray"])
+    @pytest.mark.parametrize("error_type", [MoogoRateLimitError, MoogoAuthError])
+    async def test_spray_does_not_retry_account_errors(
+        self, client_with_mocked_api, command, error_type
+    ):
+        """Rate limit and login errors keep their type, and the command is sent once."""
+        client_with_mocked_api._api.request = AsyncMock(side_effect=error_type("rejected"))
+
+        with pytest.raises(error_type, match="^rejected$"):
+            await getattr(client_with_mocked_api, command)("device_123")
+
+        client_with_mocked_api._api.request.assert_awaited_once()
+        assert client_with_mocked_api.device_circuit_status("device_123")["failures"] == 0
 
     @pytest.mark.asyncio
     async def test_start_spray_records_failure_on_device_error(self, client_with_mocked_api):

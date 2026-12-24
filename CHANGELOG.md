@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-23
+
+### Fixed
+- `pymoogo.__version__` now agrees with installed package metadata. The 0.1.3
+  distributions incorrectly reported `1.2.0` at runtime.
+- `start_spray()` and `stop_spray()` no longer retry when the API is rate limiting or
+  rejects the login. They raise `MoogoRateLimitError` or `MoogoAuthError` after one
+  attempt. Before, both were turned into `MoogoDeviceError` and sent up to 5 times.
+- A temporary failure during automatic reauthentication (timeout, connection or server
+  error) no longer logs the client out. The token is kept, and a later request tries
+  again until the token's own expiry time. After that, call `authenticate()`.
+- After a rate-limited automatic login, the client sends no further automatic logins for
+  24 hours. Logins to refresh a token before it expires now count towards the limit of
+  3 attempts in 5 minutes. Calling `authenticate()` yourself is never blocked.
+- Request timeouts and invalid JSON raise `MoogoAPIError` instead of plain Python errors.
+- HTTP status 401 raises `MoogoAuthError` and 429 raises `MoogoRateLimitError`, like the
+  matching API error codes. Before, a login refused this way raised `MoogoAPIError`.
+- A login response without a token raises `MoogoAPIError` instead of appearing to succeed.
+- `device.refresh(force=True)` now skips the 30-second status cache, and
+  `device.ensure_status(max_age=...)` skips it when the status is older than `max_age`.
+
+### Changed
+- When automatic reauthentication fails, the error now shows the cause: `MoogoAuthError`
+  for rejected or missing credentials, `MoogoRateLimitError` for rate limiting, and
+  `MoogoAPIError` for temporary failures. Before, it was always `MoogoAuthError`.
+  All of them are still subclasses of `MoogoAPIError`.
+
+### Not tested on hardware
+- The fixes above are covered by offline tests only. They have not been tried with a
+  real Moogo device or during a real API rate limit.
+
+To upgrade, install `pymoogo==0.1.4`. To roll back, reinstall `pymoogo==0.1.3`
+and use `importlib.metadata.version("pymoogo")` for that version's identity.
+
 ## [0.1.3] - 2025-11-25
 
 ### Changed
@@ -117,7 +151,8 @@ See [MIGRATION_GUIDE.md](docs/MIGRATION_GUIDE.md) for detailed migration instruc
 - Async/await support with aiohttp
 - Session injection for Home Assistant compatibility
 
-[Unreleased]: https://github.com/joyfulhouse/pymoogo/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/joyfulhouse/pymoogo/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/joyfulhouse/pymoogo/releases/tag/v0.1.4
 [0.1.3]: https://github.com/joyfulhouse/pymoogo/releases/tag/v0.1.3
 [1.2.0]: https://github.com/joyfulhouse/pymoogo/releases/tag/v1.2.0
 [1.1.0]: https://github.com/joyfulhouse/pymoogo/releases/tag/v1.1.0

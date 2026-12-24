@@ -27,7 +27,9 @@ and a handling example. Key points:
 
 - `MoogoRateLimitError` (code `10000`) means a 24-hour lockout — do **not** retry.
 - `MoogoDeviceError` is raised both for offline devices and for spray-state timeout.
-- `MoogoAuthError` covers bad credentials and expired tokens.
+- `MoogoAuthError` means the credentials are missing or were rejected.
+- A temporary failure to renew the login raises `MoogoAPIError`. The client keeps its
+  token and tries again on a later request.
 
 ## Advanced
 

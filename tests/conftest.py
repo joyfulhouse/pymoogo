@@ -325,13 +325,12 @@ def pytest_configure(config: Any) -> None:
 def pytest_collection_modifyitems(config: Any, items: list[Any]) -> None:
     """Modify test collection to add markers automatically."""
     for item in items:
-        # Add 'unit' marker to tests in test_unit_* files
-        if "test_unit" in item.nodeid:
-            item.add_marker(pytest.mark.unit)
-
-        # Add 'integration' marker to tests in test_integration_* files
+        # Tests in test_integration_* files need the live API. Everything else
+        # runs offline, so CI's "-m unit" selection must include it.
         if "test_integration" in item.nodeid:
             item.add_marker(pytest.mark.integration)
+        else:
+            item.add_marker(pytest.mark.unit)
 
         # Add 'auth' marker to tests that require authentication
         if "auth" in item.name.lower() or "login" in item.name.lower():

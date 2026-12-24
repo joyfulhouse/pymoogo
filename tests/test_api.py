@@ -388,3 +388,156 @@ class TestMoogoAPIReauthentication:
 
         with pytest.raises(MoogoAuthError, match="Reauthentication failed"):
             await api.request("GET", "/test")
+
+    @staticmethod
+    def _script(api, *outcomes):
+        """Give the API a session that returns or raises each outcome in turn."""
+        session = Mock(spec=aiohttp.ClientSession)
+        session.request = Mock(side_effect=list(outcomes))
+        api._session = session
+        return session.request
+
+    @staticmethod
+    def _login_count(request):
+        return sum(call.args[1].endswith("/v1/user/login") for call in request.call_args_list)
+
+    @staticmethod
+    def _login_ok():
+        return create_mock_response(
+            json_data={"code": 0, "data": {"token": "new-token", "userId": "u", "ttl": 31536000}}
+        )
+
+    @pytest.mark.asyncio
+    async def test_timeout_raises_api_error(self, api):
+        """A total timeout, which aiohttp raises as TimeoutError, becomes MoogoAPIError."""
+        self._script(api, TimeoutError())
+
+        with pytest.raises(MoogoAPIError, match="timed out"):
+            await api.request("GET", "v1/devices")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [TimeoutError(), aiohttp.ClientConnectionError("down")])
+    async def test_temporary_login_failure_recovers(self, api, failure):
+        """A login that fails temporarily keeps the token, so the next request can recover."""
+        api._token = "old-token"
+        request = self._script(
+            api,
+            create_mock_response(status=401),
+            failure,
+            create_mock_response(status=401),
+            self._login_ok(),
+            create_mock_response(),
+        )
+
+        with pytest.raises(MoogoAPIError) as error:
+            await api.request("GET", "v1/devices")
+        assert not isinstance(error.value, MoogoAuthError)
+        assert api.is_authenticated is True
+
+        assert (await api.request("GET", "v1/devices"))["code"] == 0
+        assert api._token == "new-token"
+        assert self._login_count(request) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            create_mock_response(json_data={"code": 10104, "message": "bad password"}),
+            create_mock_response(status=401),
+        ],
+        ids=["code-10104", "http-401"],
+    )
+    async def test_rejected_login_clears_authentication(self, api, refusal):
+        """Rejected credentials raise MoogoAuthError and drop the token."""
+        api._token = "old-token"
+        self._script(
+            api,
+            create_mock_response(status=401),
+            refusal,
+        )
+
+        with pytest.raises(MoogoAuthError, match="Reauthentication failed: "):
+            await api.request("GET", "v1/devices")
+        assert api.is_authenticated is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "malformed",
+        [{"code": 0, "data": None}, {"code": 0, "data": {}}, ValueError("not JSON")],
+        ids=["null-data", "no-token", "invalid-json"],
+    )
+    async def test_malformed_login_response_keeps_token(self, api, malformed):
+        """A login response that can't be used is a temporary MoogoAPIError."""
+        api._token = "old-token"
+        login = create_mock_response()
+        login.json = AsyncMock(side_effect=[malformed])
+        self._script(api, create_mock_response(status=401), login)
+
+        with pytest.raises(MoogoAPIError) as error:
+            await api.request("GET", "v1/devices")
+        assert not isinstance(error.value, MoogoAuthError)
+        assert api._token == "old-token"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            create_mock_response(json_data={"code": 10000, "message": "limit"}),
+            create_mock_response(status=429),
+        ],
+        ids=["code-10000", "http-429"],
+    )
+    async def test_rate_limited_login_is_not_repeated(self, api, refusal):
+        """After a rate limit response there is no automatic login until the lockout ends."""
+        api._token = "old-token"
+        request = self._script(
+            api,
+            create_mock_response(status=401),
+            refusal,
+            create_mock_response(status=401),
+        )
+
+        for _ in range(2):
+            with pytest.raises(MoogoRateLimitError):
+                await api.request("GET", "v1/devices")
+        assert self._login_count(request) == 1
+
+        # A login the caller asks for still works and ends the lock
+        self._script(api, self._login_ok())
+        await api.authenticate()
+        assert api.is_reauth_locked is False
+
+    @pytest.mark.asyncio
+    async def test_repeated_login_failures_lock_reauthentication(self, api):
+        """After three failed logins, requests fail without another login attempt."""
+        api._token = "old-token"
+        outcomes = []
+        for _ in range(3):
+            outcomes += [create_mock_response(status=401), aiohttp.ClientConnectionError("down")]
+        outcomes += [create_mock_response(status=401) for _ in range(2)]
+        request = self._script(api, *outcomes)
+
+        for _ in range(5):
+            with pytest.raises(MoogoAPIError) as error:
+                await api.request("GET", "v1/devices")
+            assert not isinstance(error.value, MoogoAuthError)
+        assert self._login_count(request) == 3
+
+    @pytest.mark.asyncio
+    async def test_proactive_refresh_failures_are_limited(self, api):
+        """A failing refresh before expiry keeps the token and stops after three logins."""
+        api._token = "old-token"
+        api._token_expires = datetime.now() + timedelta(minutes=30)
+
+        def respond(method, url, **kwargs):
+            if url.endswith("/v1/user/login"):
+                raise aiohttp.ClientConnectionError("down")
+            return create_mock_response()
+
+        api._session = Mock(spec=aiohttp.ClientSession)
+        api._session.request = Mock(side_effect=respond)
+
+        for _ in range(6):
+            assert (await api.request("GET", "v1/devices"))["code"] == 0
+        assert self._login_count(api._session.request) == 3
+        assert api._token == "old-token"
